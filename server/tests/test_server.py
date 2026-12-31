@@ -189,6 +189,41 @@ def test_refund_checks_order_number(
     model.assert_complete()
 
 
+@pytest.mark.parametrize("transcript", ["", " \t\n"])
+def test_blank_transcript_preserves_history_and_allows_retry(
+    client: TestClient,
+    model: ScriptedModel,
+    monkeypatch: pytest.MonkeyPatch,
+    transcript: str,
+) -> None:
+    stt = ScriptedSTTModel([transcript, "Continue"])
+    tts = ScriptedTTSModel([[b"ok"]])
+    monkeypatch.setattr(OpenAIVoiceModelProvider, "get_stt_model", lambda *_: stt)
+    monkeypatch.setattr(OpenAIVoiceModelProvider, "get_tts_model", lambda *_: tts)
+    model.extend([[assistant_message("Hi.")], [assistant_message("OK.")]])
+    with client.websocket_connect("/ws", headers=ORIGIN) as ws:
+        ws.send_json(text("Hello"))
+        history = receive_turn(ws)[-1]["inputs"]
+
+        ws.send_json(audio(b"\x00\x00"))
+        ws.send_json(COMMIT)
+        error = ws.receive_json()
+        assert error["type"] == "error"
+        assert "No speech" in error["message"]
+        assert error["inputs"] == history
+        assert len(model.calls) == 1
+        assert not tts.calls
+
+        ws.send_json(audio(b"12"))
+        ws.send_json(COMMIT)
+        assert ws.receive_json()["reason"] == "user.input"
+        while (event := ws.receive_json())["type"] != "audio.done":
+            assert event["type"] != "error", event
+        assert model.last_call is not None
+        assert model.last_call.input == text("Continue", *history)["inputs"]
+    model.assert_complete()
+
+
 def test_audio_roundtrip_and_second_turn(
     client: TestClient, model: ScriptedModel, monkeypatch: pytest.MonkeyPatch
 ) -> None:

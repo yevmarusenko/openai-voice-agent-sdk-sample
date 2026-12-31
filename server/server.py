@@ -87,6 +87,9 @@ class Workflow(VoiceWorkflowBase):
         )
 
     async def run(self, transcription: str) -> AsyncIterator[str]:
+        if not transcription.strip():
+            raise InvalidMessage("No speech detected. Please try again.")
+
         # Only commit a turn once the runner has completed. Keep streamed display
         # items separate from the runner's input so tools never appear twice.
         items: list[TResponseInputItem] = [
